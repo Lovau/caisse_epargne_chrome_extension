@@ -315,19 +315,46 @@ async function startCSVDownload(e) {
 
         console.log("label", label, "date", date);
 
-        dateParts = date.split(" ");
+        function convertirDate(dateStr) {
+            const annee = 2026; // Année cible
 
-        // console.log("item, label, Date", items[i], label, $(items[i]).find(".date").text());
-        for (var j = 0; j < months.length; j++) {
-            if (dateParts[1].trim().startsWith(months[j])) {
-                break;
+            // 1. Mapping des abréviations de mois français vers leur index (01-12)
+            const moisMap = {
+                "janv.": "01",
+                "févr.": "02",
+                mars: "03",
+                "avr.": "04",
+                mai: "05",
+                juin: "06",
+                "juil.": "07",
+                août: "08",
+                "sept.": "09",
+                "oct.": "10",
+                "nov.": "11",
+                "déc.": "12",
+            };
+
+            // 2. Nettoyage et découpage de la chaîne (ex: ["jeu.", "5", "févr."])
+            const parties = dateStr.toLowerCase().split(" ");
+
+            // 3. Extraction du jour et du mois
+            let jour = parties[1];
+            const moisAbrege = parties[2];
+
+            // Ajout d'un zéro initial pour le jour si nécessaire (ex: "5" -> "05")
+            jour = jour.padStart(2, "0");
+
+            // Récupération du mois numérique
+            const mois = moisMap[moisAbrege];
+
+            if (!mois) {
+                return "Format de mois non reconnu";
             }
+
+            // 4. Assemblage au format ISO 8601
+            return `${annee}-${mois}-${jour}`;
         }
-        month = j + 1;
-        if (month < 10) {
-            month = "0" + month.toString();
-        }
-        fullDate = dateParts[2] + "-" + month + "-" + dateParts[0];
+        fullDate = convertirDate(date);
 
         montant = $(items[i])
             // .find("compte-balance")
