@@ -12,6 +12,8 @@ Aucune donnée n'est stockée ni transmise : tout se passe dans l'onglet ouvert,
 
 Après chaque modification du code : cliquer sur ↻ (recharger) sur la carte de l'extension, puis recharger la page de la banque (F5).
 
+Le rechargement de la page est important : l'extension lit les opérations au moment où la page les charge. Sur une page ouverte avant l'installation ou la mise à jour, l'export fonctionne quand même, mais plus lentement (voir [Fonctionnement](#fonctionnement)).
+
 ## Utilisation
 
 1. Se connecter à l'espace client et ouvrir la page d'un compte (onglet **Historique**).
@@ -37,6 +39,7 @@ Le libellé est enrichi avec les informations du panneau de détail, séparées 
 |---|---|
 | Carte | libellé + « Libellé d'origine » |
 | Virement | libellé + « Motif » + « Référence du virement » |
+| Prélèvement | libellé + « Motif » |
 | Sans détail | libellé seul |
 
 Les **opérations carte en cours** (encart en haut de la page, pas encore comptabilisées) ne sont pas exportées.
@@ -46,6 +49,7 @@ Les **opérations carte en cours** (encart en haut de la page, pas encore compta
 | Fichier | Rôle |
 |---|---|
 | `manifest.json` | Déclare l'extension, ses permissions, et injecte les scripts sur `https://www.caisse-epargne.fr/espace-client/*` |
+| `capture_api.js` | Exécuté dans le contexte de la page dès son chargement : lit au passage les réponses de l'API `pfm/user/v1.1/transactions` que la page reçoit, et garde en mémoire les seuls champs utiles à l'export (aucun IBAN, BIC ni adresse) |
 | `main.js` | Service worker : au clic sur l'icône, injecte les scripts dans l'onglet et lance l'export |
 | `add_button.js` | Insère le bouton **Exporter CSV** dans le titre du compte. Le site est une application Angular qui change de page sans recharger : le script surveille la page et réinsère le bouton quand il le faut |
 | `data_to_csv.js` | Lit les opérations, récupère les détails, génère et télécharge le CSV |
@@ -55,9 +59,37 @@ Déroulement d'un export (`startCSVDownload` dans `data_to_csv.js`) :
 
 1. Sélection des lignes de l'**historique** uniquement (`compte-historic-advanced-transactions-list-by-contract compte-ui-transaction-item`).
 2. Pour chaque ligne : lecture du libellé, de la date et du montant (hors montant en devise étrangère).
-3. Ouverture du panneau de détail de la ligne (clic simulé sur son bouton), attente que le panneau corresponde bien à cette ligne (libellé, date, montant, et ligne marquée ouverte), puis lecture des champs. Deux opérations strictement identiques sont départagées en refermant le panneau avant d'ouvrir la suivante.
-4. Déduction de l'année : la page n'affiche que le jour et le mois. Une opération ne pouvant pas être dans le futur, une date postérieure à demain est rattachée à l'année précédente (une opération de décembre exportée en janvier est datée de l'année précédente).
-5. Génération du CSV et téléchargement.
+3. Recherche de la ligne parmi les opérations lues dans l'API par `capture_api.js` : même libellé, même montant, même jour et mois (date de l'opération ou date de comptabilisation, qui diffèrent pour les paiements carte). Deux opérations identiques sont attribuées dans l'ordre de la liste. Si elle est trouvée :
+   - le détail est construit à partir de l'API, sans rien ouvrir :
+
+     | Type (`transactionTypeCode`) | Détail | Champ du panneau équivalent |
+     |---|---|---|
+     | `07` virement émis, `08` virement reçu | `label2` - `label3` | « Motif » - « Référence du virement » |
+     | `02` prélèvement | `otherLabel` | « Motif » |
+     | autres (`04` carte, `20` frais…) | `originalText` | « Libellé d'origine » |
+
+   - l'année vient de la date de l'API.
+4. Si la ligne n'a pas été trouvée (page ouverte avant l'installation, API modifiée…) : ouverture du panneau de détail de la ligne (clic simulé sur son bouton), attente que le panneau corresponde bien à cette ligne (libellé, date, montant, et ligne marquée ouverte), puis lecture des champs. Deux opérations strictement identiques sont départagées en refermant le panneau avant d'ouvrir la suivante.
+5. Pour une ligne sans date d'API, déduction de l'année : la page n'affiche que le jour et le mois. Une opération ne pouvant pas être dans le futur, une date postérieure à demain est rattachée à l'année précédente (une opération de décembre exportée en janvier est datée de l'année précédente).
+6. Génération du CSV et téléchargement.
+
+Si aucune opération n'a pu être lue dans l'API, un encart propose de recharger la page (F5) pour un export instantané.
+
+### Vérifier la correspondance API / panneau
+
+Dans la console (F12), sur la page d'un compte rechargée avec l'extension active :
+
+```js
+ceCompareDetails()
+```
+
+Pour chaque ligne, le détail est calculé des deux façons (API et panneau de détail). Trois tableaux s'affichent, avec uniquement des compteurs et des noms de champs, jamais de valeurs :
+
+- par type d'opération : nombre de détails identiques, différents, lus uniquement dans le panneau (`panelOnly`) et de panneaux illisibles ;
+- pour chaque champ du panneau (« Libellé d'origine », « Motif », « Référence du virement »), le champ de l'API qui contient la même valeur ;
+- pour les panneaux illisibles, la raison de l'échec par type (panneau non ouvert, titre/date/montant différents de la ligne, aucun champ…).
+
+C'est le premier contrôle à faire si les libellés exportés semblent faux.
 
 ### Mode réduit
 
@@ -71,6 +103,18 @@ La Caisse d'Épargne modifie régulièrement sa page. Si la récupération des d
 Les détails de chaque échec sont visibles dans la console (F12).
 
 ## Quand la banque change sa page
+
+Les champs de l'API dont dépend `capture_api.js` (F12, onglet Réseau, requête `pfm/user/v1.1/transactions`) :
+
+| Donnée | Champ |
+|---|---|
+| Liste des opérations | `data[]` |
+| Identifiant, montant, libellé | `id`, `amount`, `text` |
+| Dates | `date`, `parsedData.accountingDate` |
+| Type d'opération | `parsedData.transactionTypeCode` |
+| Libellé d'origine | `parsedData.originalText` |
+| Motif et référence d'un virement | `parsedData.label2`, `parsedData.label3` |
+| Motif d'un prélèvement | `parsedData.otherLabel` |
 
 Les éléments de la page dont dépend l'extension, à vérifier en premier (F12, onglet Éléments) :
 
@@ -91,6 +135,8 @@ Les éléments de la page dont dépend l'extension, à vérifier en premier (F12
 ## Changelog
 
 ### 2026-11-29
+- Export quasi instantané : les détails sont lus dans les réponses de l'API de la banque au chargement de la page (`capture_api.js`), sans ouvrir le panneau de chaque opération. L'année des opérations vient de l'API. Le clic simulé reste utilisé pour les lignes non trouvées. Ajout de la commande `ceCompareDetails()` pour vérifier la correspondance.
+- Virements reçus et autres crédits enrichis à nouveau : la liste affiche leur montant sans « + », ce qui empêchait de reconnaître leur panneau de détail.
 - Barre de progression colorée dans le bouton **Exporter CSV**, dont la largeur ne change plus pendant l'export (le décompte n'est plus tronqué).
 - Année des opérations déduite automatiquement au lieu d'être fixée à 2026.
 - Mode réduit : si les détails ne peuvent plus être récupérés, l'export continue avec les libellés simples et un encart d'alerte s'affiche sous le bouton. Aucun fichier vide n'est téléchargé si aucune opération n'est trouvée.

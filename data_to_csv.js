@@ -424,7 +424,14 @@ function detailPanelMatches(signature) {
 
     var headerAmount = document.querySelector("compte-transaction-layer-level-1-header compte-ui-balance");
     if (headerAmount && signature.amount) {
-        return normalizeAmount(headerAmount.textContent) === signature.amount;
+        // Compared as numbers: the list shows credits without "+", the panel
+        // header may show it.
+        var panelAmount = parseDisplayedAmount(headerAmount.textContent);
+        var rowAmount = parseDisplayedAmount(signature.amount);
+        if (panelAmount === null || rowAmount === null) {
+            return normalizeAmount(headerAmount.textContent) === signature.amount;
+        }
+        return Math.abs(panelAmount - rowAmount) < 0.005;
     }
     return true;
 }
@@ -464,11 +471,13 @@ function readDetailFields() {
 // ok is false when the panel could not be opened or read, which usually
 // means the bank changed its page.
 async function getTransactionDetail(item) {
-    var failure = { ok: false, detail: "" };
+    var failure = function (reason) {
+        return { ok: false, detail: "", reason: reason };
+    };
     var button = item.querySelector("button.label-wrapper");
     if (!button) {
         console.warn("Detail button not found");
-        return failure;
+        return failure("no detail button");
     }
 
     var signature = getTransactionSignature(item);
@@ -484,13 +493,15 @@ async function getTransactionDetail(item) {
             closeDetailPanel();
             if (!(await waitUntil(function () { return !isDetailPanelOpen(); }))) {
                 console.warn("Detail panel did not close for", signature);
-                return failure;
+                return failure("previous panel did not close");
             }
         }
         button.click();
         if (!(await waitUntil(isThisItemOpen))) {
             console.warn("Detail panel timeout for", signature);
-            return failure;
+            if (!isDetailPanelOpen()) return failure("panel did not open");
+            if (button.getAttribute("aria-expanded") !== "true") return failure("row not marked open");
+            return failure("panel title/date/amount differ from the row");
         }
     }
     await wait(DETAIL_SETTLE_MS);
@@ -500,11 +511,12 @@ async function getTransactionDetail(item) {
         // always at least "Ajouter un tag / commentaire"): its structure is
         // not the expected one any more.
         console.warn("Detail panel has no readable fields for", signature);
-        return failure;
+        return failure("panel has no fields");
     }
     var fields = readDetailFields();
     return {
         ok: true,
+        fields: fields,
         detail: [fields["Libellé d'origine"] || fields["Motif"], fields["Référence du virement"]]
             .filter(Boolean)
             .join(" - "),
@@ -518,6 +530,151 @@ function closeDetailPanel() {
     } catch (err) {
         console.warn("Could not close detail panel", err);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Transactions captured from the bank API by capture_api.js (page context).
+// ---------------------------------------------------------------------------
+
+var CAPTURE_REQUEST_TYPE = "ce-export:get-transactions";
+var CAPTURE_RESPONSE_TYPE = "ce-export:transactions";
+var CAPTURE_COMPARE_TYPE = "ce-export:compare-details";
+var CAPTURE_TIMEOUT_MS = 500;
+// Transfers (sent: 07, received: 08): the detail panel shows "Motif" and
+// "Référence du virement"; other types show "Libellé d'origine".
+var TRANSFER_TYPE_CODES = ["07", "08"];
+// Direct debits: the detail panel shows "Motif" (API field otherLabel).
+var DIRECT_DEBIT_TYPE_CODES = ["02"];
+
+var MONTHS_BY_ABBREVIATION = {
+    "janv.": 1,
+    "févr.": 2,
+    mars: 3,
+    "avr.": 4,
+    mai: 5,
+    juin: 6,
+    "juil.": 7,
+    août: 8,
+    "sept.": 9,
+    "oct.": 10,
+    "nov.": 11,
+    "déc.": 12,
+};
+
+// Parses the date shown in the list ("sam. 28 nov.") into { day, month }.
+function parseDisplayedDate(dateStr) {
+    var parts = normalizeText(dateStr).toLowerCase().split(" ");
+    var day = parseInt(parts[1], 10);
+    var month = MONTHS_BY_ABBREVIATION[parts[2]];
+    if (!month || !day) return null;
+    return { day: day, month: month };
+}
+
+function pad2(n) {
+    return String(n).padStart(2, "0");
+}
+
+// "-1 000,00 €" -> -1000
+function parseDisplayedAmount(text) {
+    var cleaned = String(text || "").replace(/[^\d,+-]/g, "").replace(",", ".");
+    var n = parseFloat(cleaned);
+    return isNaN(n) ? null : n;
+}
+
+function matchKey(text) {
+    return normalizeText(text).toLowerCase();
+}
+
+// Asks capture_api.js for the transactions it captured. Resolves with an
+// empty list when the capture script is not there (page loaded before the
+// extension was installed or updated).
+function requestCapturedTransactions() {
+    return new Promise(function (resolve) {
+        var requestId = Math.random().toString(36).slice(2);
+        var timer = setTimeout(function () {
+            finish([]);
+        }, CAPTURE_TIMEOUT_MS);
+        function finish(list) {
+            clearTimeout(timer);
+            window.removeEventListener("message", onMessage);
+            resolve(list);
+        }
+        function onMessage(event) {
+            var data = event.data;
+            if (event.source !== window || !data || data.type !== CAPTURE_RESPONSE_TYPE) return;
+            if (data.requestId !== requestId) return;
+            finish(Array.isArray(data.transactions) ? data.transactions : []);
+        }
+        window.addEventListener("message", onMessage);
+        window.postMessage({ type: CAPTURE_REQUEST_TYPE, requestId: requestId }, "/");
+    });
+}
+
+function isoDateMatches(iso, shownDate) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(iso || "")) return false;
+    return (
+        parseInt(iso.slice(5, 7), 10) === shownDate.month &&
+        parseInt(iso.slice(8, 10), 10) === shownDate.day
+    );
+}
+
+// Returns a function that finds the captured transaction of a list row:
+// same label, same amount, same day and month (operation date or accounting
+// date: they differ for card payments). Each captured transaction is used
+// once, so identical rows get identical transactions in list order.
+function createTransactionMatcher(transactions) {
+    var used = new Set();
+    return function (row) {
+        if (!row.shownDate || row.amount === null) return null;
+        for (var i = 0; i < transactions.length; i++) {
+            var t = transactions[i];
+            if (used.has(t.id)) continue;
+            if (matchKey(t.text) !== row.labelKey) continue;
+            if (typeof t.amount !== "number" || Math.abs(t.amount - row.amount) > 0.005) continue;
+            var iso = isoDateMatches(t.date, row.shownDate)
+                ? t.date
+                : isoDateMatches(t.accountingDate, row.shownDate)
+                  ? t.accountingDate
+                  : null;
+            if (!iso) continue;
+            used.add(t.id);
+            return { transaction: t, year: parseInt(iso.slice(0, 4), 10) };
+        }
+        return null;
+    };
+}
+
+// Same content as the detail panel, built from the API fields. Returns null
+// when the panel must be read instead.
+function getApiDetail(t) {
+    if (DIRECT_DEBIT_TYPE_CODES.indexOf(t.typeCode) !== -1) {
+        // No otherLabel: let the panel decide.
+        return normalizeText(t.otherLabel) || null;
+    }
+    if (TRANSFER_TYPE_CODES.indexOf(t.typeCode) !== -1) {
+        return [t.label2, t.label3].map(normalizeText).filter(Boolean).join(" - ");
+    }
+    return normalizeText(t.originalText);
+}
+
+// Reads what the export needs from a list row.
+function readRow(item) {
+    var label = $(item).find("compte-ui-highlight").first().text().trim();
+    var date = $(item).find(".date-location").text().split("-")[0].trim();
+    var montant = $(item)
+        .find('compte-ui-balance[data-e2e="transaction-item-balance"]')
+        .text()
+        .replace("€", "")
+        .replace(/\s/g, "")
+        .trim();
+    return {
+        label: label,
+        labelKey: matchKey(label),
+        date: date,
+        shownDate: parseDisplayedDate(date),
+        montant: montant,
+        amount: parseDisplayedAmount(montant),
+    };
 }
 
 async function startCSVDownload(e) {
@@ -534,12 +691,13 @@ async function startCSVDownload(e) {
     }
 }
 
+function getHistoryItems() {
+    return $("compte-historic-advanced-transactions-list-by-contract compte-ui-transaction-item");
+}
+
 async function runCSVDownload() {
     console.log("START caisse epargne comptes retrieval");
-    // type of HTML tag for a given line container
-    // var items = $("compte-transaction-item");
-    var items = $("compte-historic-advanced-transactions-list-by-contract compte-ui-transaction-item");
-    console.log("items", items);
+    var items = getHistoryItems();
     clearExportWarning();
     if (items.length === 0) {
         showExportWarning(
@@ -547,34 +705,34 @@ async function runCSVDownload() {
         );
         return;
     }
+
+    var captured = await requestCapturedTransactions();
+    var findCaptured = createTransactionMatcher(captured);
+
     var detailsEnabled = true;
     var consecutiveDetailFailures = 0;
     var detailFailures = 0;
     var detailSkipped = 0;
-    var label, labelDetail, date, montant, date2, month, dateParts, fullDate;
+    var fromApi = 0;
+    var fromPanel = 0;
     var data = [];
-    const months = [
-        "jan",
-        "fév",
-        "mar",
-        "avr",
-        "mai",
-        "juin",
-        "juil",
-        "août",
-        "sept",
-        "oct",
-        "nov",
-        "déc",
-    ];
-    for (var i = 0; i < items.length; i++) {
-        // label = $(items[i]).find("compte-highlight").first().text().trim();
-        setExportProgress(i + 1, items.length);
-        label = $(items[i]).find("compte-ui-highlight").first().text().trim();
-        date = $(items[i]).find(".date-location").text().split("-")[0].trim();
 
-        labelDetail = "";
-        if (detailsEnabled) {
+    for (var i = 0; i < items.length; i++) {
+        setExportProgress(i + 1, items.length);
+        var row = readRow(items[i]);
+        var label = row.label;
+        var labelDetail = "";
+        var year = null;
+
+        var match = findCaptured(row);
+        var apiDetail = match ? getApiDetail(match.transaction) : null;
+        if (match) year = match.year;
+        if (apiDetail !== null) {
+            fromApi++;
+            labelDetail = apiDetail;
+        } else if (detailsEnabled) {
+            // Not captured: read the detail panel (slower).
+            fromPanel++;
             var detailResult;
             try {
                 detailResult = await getTransactionDetail(items[i]);
@@ -600,115 +758,24 @@ async function runCSVDownload() {
             label += " - " + labelDetail;
         }
 
-        console.log("label", label, "date", date);
-
-        function convertirDate(dateStr) {
-
-            // 1. Mapping des abréviations de mois français vers leur index (01-12)
-            const moisMap = {
-                "janv.": "01",
-                "févr.": "02",
-                mars: "03",
-                "avr.": "04",
-                mai: "05",
-                juin: "06",
-                "juil.": "07",
-                août: "08",
-                "sept.": "09",
-                "oct.": "10",
-                "nov.": "11",
-                "déc.": "12",
-            };
-
-            // 2. Nettoyage et découpage de la chaîne (ex: ["jeu.", "5", "févr."])
-            const parties = dateStr.toLowerCase().split(" ");
-
-            // 3. Extraction du jour et du mois
-            let jour = parties[1];
-            const moisAbrege = parties[2];
-
-            // Ajout d'un zéro initial pour le jour si nécessaire (ex: "5" -> "05")
-            jour = jour.padStart(2, "0");
-
-            // Récupération du mois numérique
-            const mois = moisMap[moisAbrege];
-
-            if (!mois) {
-                return "Format de mois non reconnu";
-            }
-
-            // 4. Déduction de l'année (la page n'affiche que le jour et le mois)
-            const annee = inferTransactionYear(parseInt(mois, 10), parseInt(jour, 10));
-
-            // 5. Assemblage au format ISO 8601
-            return `${annee}-${mois}-${jour}`;
+        var fullDate = "Format de mois non reconnu";
+        if (row.shownDate) {
+            if (!year) year = inferTransactionYear(row.shownDate.month, row.shownDate.day);
+            fullDate = year + "-" + pad2(row.shownDate.month) + "-" + pad2(row.shownDate.day);
         }
-        fullDate = convertirDate(date);
-
-        montant = $(items[i])
-            // .find("compte-balance")
-            .find('compte-ui-balance[data-e2e="transaction-item-balance"]')
-            .text()
-            .replace("€", "")
-            .replace(/\s/g, "")
-            .trim();
-
-        // items[i].click();
-        // items[i].addEventListener("click", (e) => {
-        //     console.log("Événement cliqué:", e);
-        // });
-
-        // if (items[i]) {
-        //     const pointerDownEvent = new PointerEvent("pointerdown", {
-        //         bubbles: true,
-        //         cancelable: true,
-        //         pointerId: 1,
-        //         pointerType: "mouse", // Peut être "mouse", "pen", ou "touch"
-        //         isPrimary: true,
-        //     });
-
-        //     const pointerUpEvent = new PointerEvent("pointerup", {
-        //         bubbles: true,
-        //         cancelable: true,
-        //         pointerId: 1,
-        //         pointerType: "mouse",
-        //         isPrimary: true,
-        //     });
-
-        //     items[i].dispatchEvent(pointerDownEvent);
-        //     items[i].dispatchEvent(pointerUpEvent);
-
-        //     // Facultatif : Émettre un événement "click" si nécessaire
-        //     const clickEvent = new MouseEvent("click", {
-        //         bubbles: true,
-        //         cancelable: true,
-        //         view: window,
-        //     });
-        //     items[i].dispatchEvent(clickEvent);
-
-        //     labelDetail = $("compte-layer-item:first div.value")
-        //         .text()
-        //         .replace(/\s\s+/g, " ")
-        //         .trim();
-        //     label += " / " + labelDetail;
-        // }
-        console.log("DEBUG", {
-            date1: date,
-            date2: fullDate,
-            montant: montant,
-            label: label,
-            labelDetail: labelDetail,
-        });
-        // break;
 
         data.push({
             date: fullDate,
-            montant: montant,
+            montant: row.montant,
             label: label,
         });
     }
 
-    closeDetailPanel();
+    if (fromPanel > 0) closeDetailPanel();
+    console.log(
+        "Export: " + items.length + " rows, " + fromApi + " detailed from the API (" +
+            captured.length + " captured), " + fromPanel + " through the detail panel",
+    );
 
     var withoutDetail = detailFailures + detailSkipped;
     if (!detailsEnabled) {
@@ -722,6 +789,10 @@ async function runCSVDownload() {
             withoutDetail + "/" + items.length +
                 " opération(s) exportée(s) sans libellé étendu (détail illisible). Le reste de l'export est complet.",
         );
+    } else if (captured.length === 0) {
+        showExportWarning(
+            "Export complet, mais lent : les opérations n'ont pas pu être lues directement. Rechargez la page (F5) avant d'exporter pour un export instantané.",
+        );
     }
 
     var headers = ["date", "montant", "libelle"];
@@ -730,6 +801,97 @@ async function runCSVDownload() {
     var filename = "releves_compte_";
     filename += today.toISOString().substring(0, 10);
 
-    // e.stopPropagation();
     exportCSVFile(headers, data, filename);
+}
+
+// ---------------------------------------------------------------------------
+// Console check: ceCompareDetails() (defined by capture_api.js) compares, for
+// each row, the detail built from the API with the one read from the detail
+// panel. Only counts and field names are printed, never values.
+// ---------------------------------------------------------------------------
+
+var COMPARED_PANEL_FIELDS = ["Libellé d'origine", "Motif", "Référence du virement"];
+var COMPARED_API_FIELDS = [
+    "text",
+    "originalText",
+    "label2",
+    "label3",
+    "otherLabel",
+];
+
+async function compareDetails() {
+    if (window.__ceExportRunning) {
+        console.warn("[CE compare] an export is running, try again later");
+        return;
+    }
+    window.__ceExportRunning = true;
+    try {
+        var items = getHistoryItems();
+        var captured = await requestCapturedTransactions();
+        var findCaptured = createTransactionMatcher(captured);
+        var byType = {};
+        var sources = {};
+        var failures = {};
+
+        for (var i = 0; i < items.length; i++) {
+            setExportProgress(i + 1, items.length);
+            var row = readRow(items[i]);
+            var match = findCaptured(row);
+            var typeKey = match ? "type " + (match.transaction.typeCode || "?") : "not captured";
+            var stats = (byType[typeKey] = byType[typeKey] || {
+                rows: 0,
+                identical: 0,
+                different: 0,
+                panelUnreadable: 0,
+            });
+            stats.rows++;
+
+            var panel;
+            try {
+                panel = await getTransactionDetail(items[i]);
+            } catch (err) {
+                panel = { ok: false, reason: "error" };
+            }
+            if (!panel.ok) {
+                stats.panelUnreadable++;
+                var failureKey = typeKey + " : " + (panel.reason || "unknown");
+                failures[failureKey] = (failures[failureKey] || 0) + 1;
+                continue;
+            }
+            if (!match) continue;
+
+            var t = match.transaction;
+            var apiDetail = getApiDetail(t);
+            if (apiDetail === null) stats.panelOnly = (stats.panelOnly || 0) + 1;
+            else if (matchKey(panel.detail) === matchKey(apiDetail)) stats.identical++;
+            else stats.different++;
+
+            // Which API field holds each panel field?
+            COMPARED_PANEL_FIELDS.forEach(function (name) {
+                if (!panel.fields[name]) return;
+                var found = COMPARED_API_FIELDS.filter(function (f) {
+                    return matchKey(t[f]) === matchKey(panel.fields[name]);
+                });
+                var key = typeKey + " « " + name + " » = " + (found.join(" / ") || "no API field");
+                sources[key] = (sources[key] || 0) + 1;
+            });
+        }
+        closeDetailPanel();
+        console.log("[CE compare] " + items.length + " rows, " + captured.length + " captured transactions");
+        console.table(byType);
+        console.table(sources);
+        console.table(failures);
+    } finally {
+        window.__ceExportRunning = false;
+        resetExportButton();
+    }
+}
+
+if (!window.__ceCompareListenerInstalled) {
+    window.__ceCompareListenerInstalled = true;
+    window.addEventListener("message", function (event) {
+        if (event.source === window && event.data && event.data.type === CAPTURE_COMPARE_TYPE) {
+            compareDetails();
+        }
+    });
 }

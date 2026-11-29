@@ -21,6 +21,16 @@
         "https://www.caisse-epargne.fr/espace-client/*"
       ],
       "js": [
+        "capture_api.js"
+      ],
+      "run_at": "document_start",
+      "world": "MAIN"
+    },
+    {
+      "matches": [
+        "https://www.caisse-epargne.fr/espace-client/*"
+      ],
+      "js": [
         "jquery-2.min.js",
         "data_to_csv.js",
         "add_button.js"
