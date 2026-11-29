@@ -7,18 +7,24 @@
     "default_title": "Télécharger mes relevés Caisse d'épargne",
     "default_icon": "CAISSEEPARGNE.png"
   },
-  "icons": { 
+  "icons": {
     "16": "CAISSEEPARGNE.png",
-    "48": "CAISSEEPARGNE.png", 
-    "128": "CAISSEEPARGNE.png" 
+    "48": "CAISSEEPARGNE.png",
+    "128": "CAISSEEPARGNE.png"
   },
   "background": {
     "service_worker": "main.js"
   },
   "content_scripts": [
     {
-      "matches": [ "https://www.caisse-epargne.fr/espace-client/compte/avance/detail" ],
-      "js": ["jquery-2.min.js", "data_to_csv.js"]
+      "matches": [
+        "https://www.caisse-epargne.fr/espace-client/*"
+      ],
+      "js": [
+        "jquery-2.min.js",
+        "data_to_csv.js",
+        "add_button.js"
+      ]
     }
   ],
   "permissions": [
@@ -27,7 +33,9 @@
     "scripting",
     "storage"
   ],
-  "host_permissions": [ "https://www.caisse-epargne.fr/*"],
+  "host_permissions": [
+    "https://www.caisse-epargne.fr/*"
+  ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
   }
