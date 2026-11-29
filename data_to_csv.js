@@ -290,7 +290,7 @@ async function startCSVDownload(e) {
     console.log("START caisse epargne comptes retrieval");
     // type of HTML tag for a given line container
     // var items = $("compte-transaction-item");
-    var items = $("compte-ui-transaction-item");
+    var items = $("compte-historic-advanced-transactions-list-by-contract compte-ui-transaction-item");
     console.log("items", items);
     var label, labelDetail, date, montant, date2, month, dateParts, fullDate;
     var data = [];
@@ -358,7 +358,7 @@ async function startCSVDownload(e) {
 
         montant = $(items[i])
             // .find("compte-balance")
-            .find("compte-ui-balance")
+            .find('compte-ui-balance[data-e2e="transaction-item-balance"]')
             .text()
             .replace("€", "")
             .replace(/\s/g, "")
