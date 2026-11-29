@@ -286,7 +286,139 @@ function exportCSVFile(headers, items, fileTitle) {
     }
 }
 
+var DETAIL_TIMEOUT_MS = 4000;
+var DETAIL_SETTLE_MS = 250;
+var EXPORT_BUTTON_ID = "ce-export-csv-button";
+var EXPORT_BUTTON_LABEL = "Exporter CSV";
+
+function normalizeText(text) {
+    return (text || "").replace(/\s+/g, " ").trim();
+}
+
+function setExportButtonText(text) {
+    var button = document.getElementById(EXPORT_BUTTON_ID);
+    if (button) button.textContent = text;
+}
+
+function normalizeAmount(text) {
+    return (text || "").replace(/[^\d,.+-]/g, "");
+}
+
+// Builds what identifies a transaction both in the list and in its detail panel.
+function getTransactionSignature(item) {
+    return {
+        label: normalizeText($(item).find("compte-ui-highlight").first().text()).toLowerCase(),
+        date: normalizeText($(item).find('[data-e2e="transaction-item-date"]').text()),
+        amount: normalizeAmount(
+            $(item).find('compte-ui-balance[data-e2e="transaction-item-balance"]').first().text(),
+        ),
+    };
+}
+
+// Returns true when the detail panel shows a transaction with this signature.
+function detailPanelMatches(signature) {
+    var title = document.querySelector('[data-e2e="transaction-layer-level-1-header-title"]');
+    var headerDate = document.querySelector('[data-e2e="transaction-layer-level-1-header-date"]');
+    if (!title || !headerDate) return false;
+    if (normalizeText(title.textContent).toLowerCase() !== signature.label) return false;
+    if (normalizeText(headerDate.textContent) !== signature.date) return false;
+
+    var headerAmount = document.querySelector("compte-transaction-layer-level-1-header compte-ui-balance");
+    if (headerAmount && signature.amount) {
+        return normalizeAmount(headerAmount.textContent) === signature.amount;
+    }
+    return true;
+}
+
+function isDetailPanelOpen() {
+    return document.querySelector('[data-e2e="transaction-layer-level-1-header-title"]') !== null;
+}
+
+// Polls until condition() is true; returns false on timeout.
+async function waitUntil(condition) {
+    var start = Date.now();
+    while (!condition()) {
+        if (Date.now() - start > DETAIL_TIMEOUT_MS) return false;
+        await wait(100);
+    }
+    return true;
+}
+
+// Reads every "name = value" pair (dt/dd) of the detail panel.
+function readDetailFields() {
+    var fields = {};
+    var panel = document.querySelector("compte-transaction-layer-level-1");
+    if (!panel) return fields;
+    panel.querySelectorAll("dt").forEach(function (dt) {
+        var dd = dt.nextElementSibling;
+        if (dd && dd.tagName === "DD") {
+            fields[normalizeText(dt.textContent)] = normalizeText(dd.textContent);
+        }
+    });
+    return fields;
+}
+
+// Opens the detail panel of exactly this transaction and returns the extra
+// information to append to its label:
+// - card payment: original label ("Libellé d'origine")
+// - transfer: reason ("Motif") and transfer reference ("Référence du virement")
+async function getTransactionDetail(item) {
+    var button = item.querySelector("button.label-wrapper");
+    if (!button) return "";
+
+    var signature = getTransactionSignature(item);
+    var isThisItemOpen = function () {
+        return button.getAttribute("aria-expanded") === "true" && detailPanelMatches(signature);
+    };
+
+    if (!isThisItemOpen()) {
+        // The open panel may belong to an identical transaction (same label,
+        // date and amount): close it first so the panel read below is
+        // guaranteed to be this item's one.
+        if (isDetailPanelOpen() && detailPanelMatches(signature)) {
+            closeDetailPanel();
+            if (!(await waitUntil(function () { return !isDetailPanelOpen(); }))) {
+                console.warn("Detail panel did not close for", signature);
+                return "";
+            }
+        }
+        button.click();
+        if (!(await waitUntil(isThisItemOpen))) {
+            console.warn("Detail panel timeout for", signature);
+            return "";
+        }
+    }
+    await wait(DETAIL_SETTLE_MS);
+
+    var fields = readDetailFields();
+    return [
+        fields["Libellé d'origine"] || fields["Motif"],
+        fields["Référence du virement"],
+    ]
+        .filter(Boolean)
+        .join(" - ");
+}
+
+function closeDetailPanel() {
+    var back = document.querySelector('[data-e2e="transaction-layer-level-1-header-back-button"]');
+    if (back) back.click();
+}
+
 async function startCSVDownload(e) {
+    if (window.__ceExportRunning) {
+        console.log("Export already running");
+        return;
+    }
+    window.__ceExportRunning = true;
+    try {
+        await runCSVDownload();
+    } finally {
+        window.__ceExportRunning = false;
+        setExportButtonText(EXPORT_BUTTON_LABEL);
+    }
+}
+
+async function runCSVDownload() {
     console.log("START caisse epargne comptes retrieval");
     // type of HTML tag for a given line container
     // var items = $("compte-transaction-item");
@@ -310,8 +442,14 @@ async function startCSVDownload(e) {
     ];
     for (var i = 0; i < items.length; i++) {
         // label = $(items[i]).find("compte-highlight").first().text().trim();
+        setExportButtonText("Export… " + (i + 1) + "/" + items.length);
         label = $(items[i]).find("compte-ui-highlight").first().text().trim();
         date = $(items[i]).find(".date-location").text().split("-")[0].trim();
+
+        labelDetail = await getTransactionDetail(items[i]);
+        if (labelDetail && labelDetail.toLowerCase() !== label.toLowerCase()) {
+            label += " - " + labelDetail;
+        }
 
         console.log("label", label, "date", date);
 
@@ -419,8 +557,7 @@ async function startCSVDownload(e) {
         });
     }
 
-    var csv = convertToCSV(data);
-    // console.log(csv);
+    closeDetailPanel();
 
     var headers = ["date", "montant", "libelle"];
 

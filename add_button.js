@@ -48,9 +48,10 @@
             if (existing) existing.remove();
             return;
         }
-        if (existing && existing.previousElementSibling === title) return;
+        // Appended inside the h1 so it sits on the same line as the account name.
+        if (existing && existing.parentElement === title) return;
         if (existing) existing.remove();
-        title.insertAdjacentElement("afterend", createButton());
+        title.appendChild(createButton());
     }
 
     let scheduled = false;
