@@ -313,10 +313,12 @@ function clearExportWarning() {
     if (existing) existing.remove();
 }
 
-// Shows a dismissible warning box just below the export button.
-function showExportWarning(message) {
+// Shows a dismissible warning box just below the export button. level
+// "info" is for hints that are not a problem (logged with console.info).
+function showExportWarning(message, level) {
     clearExportWarning();
-    console.warn(message);
+    if (level === "info") console.info(message);
+    else console.warn(message);
 
     var box = document.createElement("div");
     box.id = EXPORT_WARNING_ID;
@@ -476,7 +478,7 @@ async function getTransactionDetail(item) {
     };
     var button = item.querySelector("button.label-wrapper");
     if (!button) {
-        console.warn("Detail button not found");
+        console.info("Detail button not found");
         return failure("no detail button");
     }
 
@@ -492,13 +494,13 @@ async function getTransactionDetail(item) {
         if (isDetailPanelOpen() && detailPanelMatches(signature)) {
             closeDetailPanel();
             if (!(await waitUntil(function () { return !isDetailPanelOpen(); }))) {
-                console.warn("Detail panel did not close for", signature);
+                console.info("Detail panel did not close for", signature);
                 return failure("previous panel did not close");
             }
         }
         button.click();
         if (!(await waitUntil(isThisItemOpen))) {
-            console.warn("Detail panel timeout for", signature);
+            console.info("Detail panel timeout for", signature);
             if (!isDetailPanelOpen()) return failure("panel did not open");
             if (button.getAttribute("aria-expanded") !== "true") return failure("row not marked open");
             return failure("panel title/date/amount differ from the row");
@@ -510,7 +512,7 @@ async function getTransactionDetail(item) {
         // The panel opened but has no "name / value" fields at all (there is
         // always at least "Ajouter un tag / commentaire"): its structure is
         // not the expected one any more.
-        console.warn("Detail panel has no readable fields for", signature);
+        console.info("Detail panel has no readable fields for", signature);
         return failure("panel has no fields");
     }
     var fields = readDetailFields();
@@ -528,7 +530,7 @@ function closeDetailPanel() {
         var back = document.querySelector('[data-e2e="transaction-layer-level-1-header-back-button"]');
         if (back) back.click();
     } catch (err) {
-        console.warn("Could not close detail panel", err);
+        console.info("Could not close detail panel", err);
     }
 }
 
@@ -792,6 +794,7 @@ async function runCSVDownload() {
     } else if (captured.length === 0) {
         showExportWarning(
             "Export complet, mais lent : les opérations n'ont pas pu être lues directement. Rechargez la page (F5) avant d'exporter pour un export instantané.",
+            "info",
         );
     }
 
@@ -821,7 +824,7 @@ var COMPARED_API_FIELDS = [
 
 async function compareDetails() {
     if (window.__ceExportRunning) {
-        console.warn("[CE compare] an export is running, try again later");
+        console.info("[CE compare] an export is running, try again later");
         return;
     }
     window.__ceExportRunning = true;
