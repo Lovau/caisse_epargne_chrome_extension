@@ -56,3 +56,49 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
     chrome.action.disable(tabId);
   }
 });
+
+// ---------------------------------------------------------------------------
+// "Envoyer vers Comptes": the page asks the service worker to post the
+// operations to the spreadsheet's Apps Script web app. The web app address
+// and password stay here (chrome.storage.local) and never reach the page.
+// ---------------------------------------------------------------------------
+
+const SHEET_URL_PATTERN = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/;
+
+async function postToSheet(body) {
+  const { sheetUrl, sheetSecret } = await chrome.storage.local.get(["sheetUrl", "sheetSecret"]);
+  if (!sheetUrl || !sheetSecret) return { ok: false, error: "not-configured" };
+  if (!SHEET_URL_PATTERN.test(sheetUrl)) return { ok: false, error: "bad-url" };
+  let response;
+  try {
+    response = await fetch(sheetUrl, {
+      method: "POST",
+      // text/plain: what Apps Script web apps accept without extra setup.
+      headers: { "Content-Type": "text/plain;charset=utf-8" },
+      body: JSON.stringify({ ...body, secret: sheetSecret }),
+      redirect: "follow",
+    });
+  } catch (err) {
+    return { ok: false, error: "network", detail: String(err && err.message) };
+  }
+  const text = await response.text();
+  try {
+    return JSON.parse(text);
+  } catch (err) {
+    // Usually an HTML page: wrong deployment access or address.
+    return { ok: false, error: "bad-response", status: response.status };
+  }
+}
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message.type !== "string") return false;
+  if (message.type === "ce-export:send-to-sheet") {
+    postToSheet(message.payload || {}).then(sendResponse);
+    return true; // async response
+  }
+  if (message.type === "ce-export:open-options") {
+    chrome.runtime.openOptionsPage();
+    return false;
+  }
+  return false;
+});

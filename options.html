@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Réglages – envoi vers Comptes</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 640px; margin: 32px auto; padding: 0 16px; color: #222; line-height: 1.5; }
+  h1 { font-size: 20px; }
+  label { display: block; margin-top: 16px; font-weight: 600; }
+  input { box-sizing: border-box; width: 100%; padding: 8px; margin-top: 4px; font: inherit; border: 1px solid #aaa; border-radius: 6px; }
+  .hint { color: #555; font-size: 13px; margin: 4px 0 0; }
+  .actions { margin-top: 20px; display: flex; gap: 8px; }
+  button { padding: 8px 14px; font: inherit; border: 1px solid #333; border-radius: 8px; background: #fff; cursor: pointer; }
+  button.primary { background: #c8102e; border-color: #c8102e; color: #fff; }
+  #status { margin-top: 16px; min-height: 1.5em; }
+  #status.ok { color: #1f7a33; }
+  #status.error { color: #b3261e; }
+</style>
+</head>
+<body>
+<h1>Envoi vers le classeur « Comptes »</h1>
+<p>Ces réglages servent au bouton <strong>Envoyer vers Comptes</strong>. Ils restent dans ce navigateur et ne sont jamais transmis à la page de la banque.</p>
+
+<label for="url">Adresse de l'application Web Apps Script</label>
+<input id="url" type="url" placeholder="https://script.google.com/macros/s/…/exec" autocomplete="off" spellcheck="false">
+<p class="hint">Apps Script › Déployer › Gérer les déploiements › URL de l'application Web (se termine par <code>/exec</code>).</p>
+
+<label for="secret">Mot de passe</label>
+<input id="secret" type="password" autocomplete="off" spellcheck="false">
+<p class="hint">Celui affiché dans le journal d'exécution par <code>generateImportSecret()</code>.</p>
+
+<div class="actions">
+  <button id="save" class="primary" type="button">Enregistrer et tester</button>
+</div>
+<p id="status" role="status"></p>
+
+<script src="options.js"></script>
+</body>
+</html>

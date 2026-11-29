@@ -288,8 +288,6 @@ function exportCSVFile(headers, items, fileTitle) {
 
 var DETAIL_TIMEOUT_MS = 4000;
 var DETAIL_SETTLE_MS = 250;
-var EXPORT_BUTTON_ID = "ce-export-csv-button";
-var EXPORT_BUTTON_LABEL = "Exporter CSV";
 var EXPORT_WARNING_ID = "ce-export-csv-warning";
 // After this many consecutive detail failures, the page markup is assumed to
 // have changed and the export goes on without extended labels.
@@ -313,16 +311,28 @@ function clearExportWarning() {
     if (existing) existing.remove();
 }
 
-// Shows a dismissible warning box just below the export button. level
-// "info" is for hints that are not a problem (logged with console.info).
-function showExportWarning(message, level) {
+var NOTICE_STYLES = {
+    warn: { border: "#d97706", background: "#fff7e6", color: "#5c3b00", icon: "⚠" },
+    info: { border: "#64748b", background: "#f1f5f9", color: "#1e293b", icon: "ℹ" },
+    success: { border: "#16a34a", background: "#ecfdf3", color: "#14532d", icon: "✓" },
+};
+
+// Shows a dismissible box just below the account title, one line per
+// notice: { level: "warn" | "info" | "success", text, action? }.
+// action = { label, onClick } adds a button to the line.
+function showExportNotices(notices) {
     clearExportWarning();
-    if (level === "info") console.info(message);
-    else console.warn(message);
+    if (!notices || notices.length === 0) return;
+    var boxLevel = notices.some(function (n) { return n.level === "warn"; })
+        ? "warn"
+        : notices.some(function (n) { return n.level === "success"; })
+          ? "success"
+          : "info";
+    var style = NOTICE_STYLES[boxLevel];
 
     var box = document.createElement("div");
     box.id = EXPORT_WARNING_ID;
-    box.setAttribute("role", "alert");
+    box.setAttribute("role", boxLevel === "warn" ? "alert" : "status");
     box.style.cssText = [
         "display: flex",
         "align-items: flex-start",
@@ -330,17 +340,38 @@ function showExportWarning(message, level) {
         "max-width: 640px",
         "margin: 8px 0",
         "padding: 8px 12px",
-        "border-left: 4px solid #d97706",
+        "border-left: 4px solid " + style.border,
         "border-radius: 6px",
-        "background: #fff7e6",
-        "color: #5c3b00",
+        "background: " + style.background,
+        "color: " + style.color,
         "font-size: 13px",
         "line-height: 1.4",
     ].join(";");
 
-    var text = document.createElement("span");
-    text.textContent = "⚠ " + message;
-    text.style.flex = "1";
+    var lines = document.createElement("div");
+    lines.style.cssText = "flex: 1; display: flex; flex-direction: column; gap: 4px";
+    notices.forEach(function (notice) {
+        var level = NOTICE_STYLES[notice.level] ? notice.level : "warn";
+        if (level === "warn") console.warn(notice.text);
+        else console.info(notice.text);
+
+        var line = document.createElement("div");
+        line.textContent = NOTICE_STYLES[level].icon + " " + notice.text;
+        if (notice.action) {
+            var action = document.createElement("button");
+            action.type = "button";
+            action.textContent = notice.action.label;
+            action.style.cssText =
+                "margin-left: 8px; padding: 2px 8px; border: 1px solid currentColor; border-radius: 6px; background: transparent; color: inherit; font: inherit; cursor: pointer";
+            action.addEventListener("click", function (event) {
+                event.preventDefault();
+                event.stopPropagation();
+                notice.action.onClick();
+            });
+            line.appendChild(action);
+        }
+        lines.appendChild(line);
+    });
 
     var close = document.createElement("button");
     close.type = "button";
@@ -350,7 +381,7 @@ function showExportWarning(message, level) {
         "border: none; background: transparent; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 4px";
     close.addEventListener("click", clearExportWarning);
 
-    box.appendChild(text);
+    box.appendChild(lines);
     box.appendChild(close);
 
     var title = document.querySelector('h1[data-e2e="hero-header-title"]');
@@ -365,21 +396,40 @@ function showExportWarning(message, level) {
     }
 }
 
+// Single-line notice. level defaults to "warn".
+function showExportWarning(message, level) {
+    showExportNotices([{ level: level || "warn", text: message }]);
+}
+
 function normalizeText(text) {
     return (text || "").replace(/\s+/g, " ").trim();
 }
 
 
-// Updates the in-page button: label "Export… done/total" and a colored bar
-// whose width is the progress.
-function setExportProgress(done, total) {
-    var button = document.getElementById(EXPORT_BUTTON_ID);
-    if (!button) return;
-    var text = "Export… " + done + "/" + total;
+var EXPORT_ACTIONS_ID = "ce-export-actions";
+var EXPORT_BUTTONS = {
+    csv: { id: "ce-export-csv-button", label: "Exporter CSV" },
+    sheet: { id: "ce-export-sheet-button", label: "Envoyer vers Comptes" },
+    clipboard: { id: "ce-export-copy-button", label: "Copier pour Comptes" },
+};
+
+function getActiveExportButton() {
+    return document.getElementById(window.__ceActiveButtonId || EXPORT_BUTTONS.csv.id);
+}
+
+function setButtonLabel(button, text) {
     var label = button.querySelector('[data-role="label"]');
-    var bar = button.querySelector('[data-role="progress-bar"]');
     if (label) label.textContent = text;
     else button.textContent = text;
+}
+
+// Updates the button that started the export: label ("Export… done/total"
+// by default) and a colored bar whose width is the progress.
+function setExportProgress(done, total, text) {
+    var button = getActiveExportButton();
+    if (!button) return;
+    setButtonLabel(button, text || "Export… " + done + "/" + total);
+    var bar = button.querySelector('[data-role="progress-bar"]');
     if (bar) {
         bar.style.width = (total > 0 ? Math.round((done * 100) / total) : 0) + "%";
     }
@@ -388,17 +438,16 @@ function setExportProgress(done, total) {
 }
 
 function resetExportButton() {
-    var button = document.getElementById(EXPORT_BUTTON_ID);
-    if (!button) return;
-    var label = button.querySelector('[data-role="label"]');
-    var bar = button.querySelector('[data-role="progress-bar"]');
-    if (label) label.textContent = EXPORT_BUTTON_LABEL;
-    else button.textContent = EXPORT_BUTTON_LABEL;
-    if (bar) {
-        bar.style.width = "0";
-    }
-    button.removeAttribute("aria-busy");
-    button.style.cursor = "pointer";
+    Object.keys(EXPORT_BUTTONS).forEach(function (mode) {
+        var button = document.getElementById(EXPORT_BUTTONS[mode].id);
+        if (!button) return;
+        setButtonLabel(button, EXPORT_BUTTONS[mode].label);
+        var bar = button.querySelector('[data-role="progress-bar"]');
+        if (bar) bar.style.width = "0";
+        button.removeAttribute("aria-busy");
+        button.disabled = false;
+        button.style.cursor = "pointer";
+    });
 }
 
 function normalizeAmount(text) {
@@ -679,17 +728,26 @@ function readRow(item) {
     };
 }
 
-async function startCSVDownload(e) {
+// mode: "csv" (download), "sheet" (send to the Comptes spreadsheet) or
+// "clipboard" (copy, ready to paste into the spreadsheet).
+async function startCSVDownload(e, mode) {
+    mode = EXPORT_BUTTONS[mode] ? mode : "csv";
     if (window.__ceExportRunning) {
         console.log("Export already running");
         return;
     }
     window.__ceExportRunning = true;
+    window.__ceActiveButtonId = EXPORT_BUTTONS[mode].id;
+    Object.keys(EXPORT_BUTTONS).forEach(function (other) {
+        var button = document.getElementById(EXPORT_BUTTONS[other].id);
+        if (button && other !== mode) button.disabled = true;
+    });
     try {
-        await runCSVDownload();
+        await runExport(mode);
     } finally {
         window.__ceExportRunning = false;
         resetExportButton();
+        window.__ceActiveButtonId = null;
     }
 }
 
@@ -697,15 +755,92 @@ function getHistoryItems() {
     return $("compte-historic-advanced-transactions-list-by-contract compte-ui-transaction-item");
 }
 
+// ---------------------------------------------------------------------------
+// Account of the page -> account name in the Comptes spreadsheet (column A).
+// ---------------------------------------------------------------------------
+
+var SHEET_ACCOUNTS = [
+    { title: "Compte individuel", name: "CE Loic" },
+    { title: "Compte joint entre époux", name: "CE commun" },
+    { title: "Evry", name: "CE locatif evry" },
+    { title: "Lagrange", name: "CE locatif Lagrange" },
+];
+
+function simplifyTitle(text) {
+    return normalizeText(text).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+}
+
+// Account name shown in the page header, without the export buttons.
+function getAccountPageTitle() {
+    var title = document.querySelector('h1[data-e2e="hero-header-title"]');
+    if (!title) return "";
+    var clone = title.cloneNode(true);
+    clone.querySelectorAll("#" + EXPORT_ACTIONS_ID + ', [id^="ce-export-"]').forEach(function (el) {
+        el.remove();
+    });
+    return normalizeText(clone.textContent);
+}
+
+function getSheetAccountName(pageTitle) {
+    var key = simplifyTitle(pageTitle);
+    for (var i = 0; i < SHEET_ACCOUNTS.length; i++) {
+        if (simplifyTitle(SHEET_ACCOUNTS[i].title) === key) return SHEET_ACCOUNTS[i].name;
+    }
+    return null;
+}
+
 async function runCSVDownload() {
-    console.log("START caisse epargne comptes retrieval");
-    var items = getHistoryItems();
+    return runExport("csv");
+}
+
+async function runExport(mode) {
+    console.log("START caisse epargne comptes retrieval (" + mode + ")");
     clearExportWarning();
-    if (items.length === 0) {
-        showExportWarning(
-            "Aucune opération trouvée dans l'historique : la page de la Caisse d'Épargne a peut-être changé. Aucun fichier n'a été téléchargé.",
-        );
+
+    var account = null;
+    if (mode !== "csv") {
+        var pageTitle = getAccountPageTitle();
+        account = getSheetAccountName(pageTitle);
+        if (!account) {
+            showExportWarning(
+                "Compte « " + (pageTitle || "?") + " » inconnu du classeur Comptes (comptes connus : " +
+                    SHEET_ACCOUNTS.map(function (a) { return a.title; }).join(", ") +
+                    "). Rien n'a été " + (mode === "sheet" ? "envoyé" : "copié") + ".",
+            );
+            return;
+        }
+    }
+
+    var collected = await collectExportRows();
+    var notices = collected.notices;
+    if (!collected.rows) {
+        showExportNotices(notices);
         return;
+    }
+
+    if (mode === "csv") {
+        var today = new Date();
+        exportCSVFile(["date", "montant", "libelle"], collected.rows, "releves_compte_" + today.toISOString().substring(0, 10));
+    } else if (mode === "clipboard") {
+        notices.unshift(await copyRowsForSheet(account, collected.rows));
+    } else {
+        setExportProgress(1, 1, "Envoi…");
+        notices.unshift(await sendRowsToSheet(account, collected.rows));
+    }
+    showExportNotices(notices);
+}
+
+// Reads every history row with its detail. Returns { rows, notices }; rows is
+// null when nothing can be exported.
+async function collectExportRows() {
+    var items = getHistoryItems();
+    var notices = [];
+    if (items.length === 0) {
+        notices.push({
+            level: "warn",
+            text: "Aucune opération trouvée dans l'historique : la page de la Caisse d'Épargne a peut-être changé. Rien n'a été exporté.",
+        });
+        return { rows: null, notices: notices };
     }
 
     var captured = await requestCapturedTransactions();
@@ -781,30 +916,171 @@ async function runCSVDownload() {
 
     var withoutDetail = detailFailures + detailSkipped;
     if (!detailsEnabled) {
-        showExportWarning(
-            "Export réduit : les libellés étendus n'ont pas pu être récupérés (" +
+        notices.push({
+            level: "warn",
+            text:
+                "Export réduit : les libellés étendus n'ont pas pu être récupérés (" +
                 withoutDetail + "/" + items.length +
-                " opérations sans libellé étendu). La page de la Caisse d'Épargne a probablement changé ; le CSV contient les libellés simples.",
-        );
+                " opérations sans libellé étendu). La page de la Caisse d'Épargne a probablement changé ; les libellés simples sont exportés.",
+        });
     } else if (withoutDetail > 0) {
-        showExportWarning(
-            withoutDetail + "/" + items.length +
+        notices.push({
+            level: "warn",
+            text:
+                withoutDetail + "/" + items.length +
                 " opération(s) exportée(s) sans libellé étendu (détail illisible). Le reste de l'export est complet.",
-        );
+        });
     } else if (captured.length === 0) {
-        showExportWarning(
-            "Export complet, mais lent : les opérations n'ont pas pu être lues directement. Rechargez la page (F5) avant d'exporter pour un export instantané.",
-            "info",
-        );
+        notices.push({
+            level: "info",
+            text: "Export complet, mais lent : les opérations n'ont pas pu être lues directement. Rechargez la page (F5) avant d'exporter pour un export instantané.",
+        });
     }
+    return { rows: data, notices: notices };
+}
 
-    var headers = ["date", "montant", "libelle"];
+// ---------------------------------------------------------------------------
+// Outputs for the Comptes spreadsheet.
+// ---------------------------------------------------------------------------
 
-    var today = new Date();
-    var filename = "releves_compte_";
-    filename += today.toISOString().substring(0, 10);
+function isIsoDate(text) {
+    return /^\d{4}-\d{2}-\d{2}$/.test(text || "");
+}
 
-    exportCSVFile(headers, data, filename);
+// Rows with a readable date, oldest first (the order of the spreadsheet).
+function rowsForSheet(rows) {
+    return rows
+        .filter(function (r) { return isIsoDate(r.date); })
+        .slice()
+        .reverse()
+        .sort(function (a, b) { return a.date < b.date ? -1 : a.date > b.date ? 1 : 0; });
+}
+
+function plural(n, singular, pluralForm) {
+    return n + " " + (n > 1 ? pluralForm : singular);
+}
+
+// Lines ready to paste into Operations!A:D: account, date (JJ/MM/AAAA),
+// amount (comma decimal) and description, separated by tabs.
+function buildSheetClipboardText(account, rows) {
+    return rowsForSheet(rows)
+        .map(function (r) {
+            var parts = r.date.split("-");
+            return [
+                account,
+                parts[2] + "/" + parts[1] + "/" + parts[0],
+                String(r.montant).replace(/^\+/, ""),
+                String(r.label).replace(/[\t\r\n]+/g, " "),
+            ].join("\t");
+        })
+        .join("\n");
+}
+
+async function copyText(text) {
+    try {
+        await navigator.clipboard.writeText(text);
+        return true;
+    } catch (err) {
+        // Clipboard API refused (no recent click): legacy fallback.
+        var area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.cssText = "position: fixed; top: -1000px; opacity: 0";
+        document.body.appendChild(area);
+        area.select();
+        var ok = false;
+        try {
+            ok = document.execCommand("copy");
+        } catch (e) {
+            ok = false;
+        }
+        area.remove();
+        return ok;
+    }
+}
+
+async function copyRowsForSheet(account, rows) {
+    var text = buildSheetClipboardText(account, rows);
+    var count = rowsForSheet(rows).length;
+    var success = {
+        level: "success",
+        text:
+            plural(count, "opération copiée", "opérations copiées") + " pour « " + account +
+            " ». Collez-les (Ctrl+V) dans l'onglet Operations, colonne A, sur la première ligne vide. Les doublons éventuels seront signalés en colonne K.",
+    };
+    if (await copyText(text)) return success;
+    // The browser only allows copying shortly after a click: the export took
+    // too long. A new click on this button copies the same text.
+    return {
+        level: "warn",
+        text: "La copie a été refusée par le navigateur (export trop long).",
+        action: {
+            label: "Copier maintenant",
+            onClick: function () {
+                copyText(text).then(function (ok) {
+                    showExportNotices([ok ? success : { level: "warn", text: "La copie a de nouveau été refusée. Utilisez le bouton Exporter CSV." }]);
+                });
+            },
+        },
+    };
+}
+
+function sendToServiceWorker(message) {
+    return new Promise(function (resolve) {
+        try {
+            chrome.runtime.sendMessage(message, function (response) {
+                if (chrome.runtime.lastError) {
+                    resolve({ ok: false, error: "extension", detail: chrome.runtime.lastError.message });
+                } else {
+                    resolve(response || { ok: false, error: "no-response" });
+                }
+            });
+        } catch (err) {
+            resolve({ ok: false, error: "extension", detail: String(err && err.message) });
+        }
+    });
+}
+
+var OPEN_SETTINGS_ACTION = {
+    label: "Ouvrir les réglages",
+    onClick: function () {
+        sendToServiceWorker({ type: "ce-export:open-options" });
+    },
+};
+
+function sheetErrorNotice(response, account) {
+    var error = response && response.error;
+    var messages = {
+        "not-configured": "L'envoi vers Comptes n'est pas encore configuré : renseignez l'adresse du script et le mot de passe dans les réglages de l'extension.",
+        "bad-url": "L'adresse du script enregistrée dans les réglages n'est pas valide.",
+        unauthorized: "Mot de passe refusé par le script du classeur Comptes. Vérifiez-le dans les réglages.",
+        network: "L'envoi vers Comptes a échoué (connexion). Vous pouvez réessayer : les opérations déjà ajoutées ne seront pas dupliquées.",
+        "bad-response": "Réponse inattendue du script : vérifiez son adresse et que l'application Web est accessible à « Tout le monde ».",
+        "unknown-account": "Le script du classeur ne connaît pas le compte « " + account + " ».",
+        "no-operations-sheet": "L'onglet Operations est introuvable dans le classeur.",
+        extension: "L'extension a été rechargée : rechargez la page (F5), puis réessayez.",
+    };
+    var text = messages[error] || "Erreur du script du classeur Comptes : " + (error || "inconnue") +
+        (response && response.detail ? " (" + response.detail + ")" : "") + ".";
+    var withSettings = ["not-configured", "bad-url", "unauthorized", "bad-response"].indexOf(error) !== -1;
+    return { level: "warn", text: text, action: withSettings ? OPEN_SETTINGS_ACTION : undefined };
+}
+
+async function sendRowsToSheet(account, rows) {
+    var payloadRows = rowsForSheet(rows).map(function (r) {
+        return { date: r.date, amount: parseDisplayedAmount(r.montant), label: r.label };
+    });
+    var response = await sendToServiceWorker({
+        type: "ce-export:send-to-sheet",
+        payload: { action: "import", account: account, rows: payloadRows },
+    });
+    if (!response || !response.ok) return sheetErrorNotice(response, account);
+    var text =
+        plural(response.added, "opération ajoutée", "opérations ajoutées") + " au compte « " + account +
+        " » du classeur Comptes, " + plural(response.skipped, "déjà présente", "déjà présentes") + ".";
+    if (response.invalid > 0) text += " " + plural(response.invalid, "ligne ignorée", "lignes ignorées") + " (date illisible).";
+    if (response.added > 0) text += " Elles seront triées par date à la prochaine ouverture du classeur (ou menu Comptes › Trier Operations par date).";
+    return { level: "success", text: text };
 }
 
 // ---------------------------------------------------------------------------

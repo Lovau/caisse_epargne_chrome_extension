@@ -44,9 +44,15 @@
     "storage"
   ],
   "host_permissions": [
-    "https://www.caisse-epargne.fr/*"
+    "https://www.caisse-epargne.fr/*",
+    "https://script.google.com/*",
+    "https://script.googleusercontent.com/*"
   ],
   "content_security_policy": {
     "extension_pages": "script-src 'self'; object-src 'self'"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
   }
 }

@@ -1,17 +1,37 @@
-// Content script: adds an "Exporter CSV" button next to the account title.
-// The bank site is an Angular SPA, so the DOM is watched and the button is
+// Content script: adds the export buttons next to the account title.
+// The bank site is an Angular SPA, so the DOM is watched and the buttons are
 // (re)inserted whenever the account header is rendered.
 
 (function () {
-    const BUTTON_ID = "ce-export-csv-button";
+    const ACTIONS_ID = "ce-export-actions";
     const TITLE_SELECTOR = 'h1[data-e2e="hero-header-title"]';
     const HISTORY_SELECTOR = "compte-historic-advanced-transactions-list-by-contract";
+    const BUTTONS = [
+        {
+            mode: "csv",
+            id: "ce-export-csv-button",
+            label: "Exporter CSV",
+            title: "Télécharger les opérations affichées au format CSV",
+        },
+        {
+            mode: "sheet",
+            id: "ce-export-sheet-button",
+            label: "Envoyer vers Comptes",
+            title: "Ajouter les opérations affichées au classeur Google Sheets « Comptes » (les opérations déjà présentes sont ignorées)",
+        },
+        {
+            mode: "clipboard",
+            id: "ce-export-copy-button",
+            label: "Copier pour Comptes",
+            title: "Copier les opérations affichées, prêtes à coller dans l'onglet Operations du classeur « Comptes »",
+        },
+    ];
 
-    function createButton() {
+    function createButton(spec) {
         const button = document.createElement("button");
-        button.id = BUTTON_ID;
+        button.id = spec.id;
         button.type = "button";
-        button.title = "Télécharger les opérations affichées au format CSV";
+        button.title = spec.title;
         // Fixed minimum width so the progress text ("Export… 120/250") fits
         // without the button resizing while the export runs.
         button.style.cssText = [
@@ -22,7 +42,6 @@
             "justify-content: center",
             "box-sizing: border-box",
             "min-width: 11.5em",
-            "margin-left: 12px",
             "padding: 6px 14px",
             "border: 1px solid currentColor",
             "border-radius: 8px",
@@ -33,7 +52,6 @@
             "font-variant-numeric: tabular-nums",
             "line-height: 1.4",
             "cursor: pointer",
-            "vertical-align: middle",
             "white-space: nowrap",
             "flex-shrink: 0",
         ].join(";");
@@ -54,7 +72,7 @@
 
         const label = document.createElement("span");
         label.dataset.role = "label";
-        label.textContent = "Exporter CSV";
+        label.textContent = spec.label;
         label.style.position = "relative";
 
         button.appendChild(bar);
@@ -63,7 +81,7 @@
             e.preventDefault();
             e.stopPropagation();
             if (typeof startCSVDownload === "function") {
-                startCSVDownload(e);
+                startCSVDownload(e, spec.mode);
             } else {
                 console.error("startCSVDownload is not defined");
             }
@@ -71,10 +89,26 @@
         return button;
     }
 
-    function syncButton() {
+    function createActions() {
+        const actions = document.createElement("span");
+        actions.id = ACTIONS_ID;
+        actions.style.cssText = [
+            "display: inline-flex",
+            "flex-wrap: wrap",
+            "gap: 8px",
+            "margin-left: 12px",
+            "vertical-align: middle",
+        ].join(";");
+        BUTTONS.forEach(function (spec) {
+            actions.appendChild(createButton(spec));
+        });
+        return actions;
+    }
+
+    function syncButtons() {
         const title = document.querySelector(TITLE_SELECTOR);
         const hasHistory = document.querySelector(HISTORY_SELECTOR) !== null;
-        const existing = document.getElementById(BUTTON_ID);
+        const existing = document.getElementById(ACTIONS_ID);
 
         if (!title || !hasHistory) {
             if (existing) existing.remove();
@@ -83,7 +117,7 @@
         // Appended inside the h1 so it sits on the same line as the account name.
         if (existing && existing.parentElement === title) return;
         if (existing) existing.remove();
-        title.appendChild(createButton());
+        title.appendChild(createActions());
     }
 
     let scheduled = false;
@@ -92,10 +126,10 @@
         scheduled = true;
         requestAnimationFrame(function () {
             scheduled = false;
-            syncButton();
+            syncButtons();
         });
     });
 
     observer.observe(document.documentElement, { childList: true, subtree: true });
-    syncButton();
+    syncButtons();
 })();

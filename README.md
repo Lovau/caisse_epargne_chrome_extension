@@ -17,9 +17,29 @@ Le rechargement de la page est important : l'extension lit les opérations au mo
 ## Utilisation
 
 1. Se connecter à l'espace client et ouvrir la page d'un compte (onglet **Historique**).
-2. Cliquer sur **Exporter CSV**, à côté du nom du compte. L'icône de l'extension dans la barre de Chrome fait la même chose.
+2. Cliquer sur l'un des trois boutons, à côté du nom du compte :
+
+   | Bouton | Résultat |
+   |---|---|
+   | **Exporter CSV** | Télécharge le fichier `releves_compte_AAAA-MM-JJ.csv`. L'icône de l'extension dans la barre de Chrome fait la même chose. |
+   | **Envoyer vers Comptes** | Ajoute les opérations à l'onglet `Operations` du classeur Google Sheets « Comptes ». Les opérations déjà présentes (même compte, même date, même montant) sont ignorées. À configurer une fois : voir [Envoi vers le classeur Comptes](#envoi-vers-le-classeur-comptes). |
+   | **Copier pour Comptes** | Copie les opérations, prêtes à coller (Ctrl+V) dans l'onglet `Operations`, colonne A, sur la première ligne vide. Aucune configuration. Les doublons éventuels sont signalés par la colonne K du classeur. |
+
 3. Le bouton se remplit d'une barre de progression colorée et affiche le décompte (`Export… 12/80`). Ne pas changer de page pendant l'export.
-4. Le fichier `releves_compte_AAAA-MM-JJ.csv` est téléchargé.
+4. Un encart sous le titre indique le résultat (fichier, nombre d'opérations ajoutées et déjà présentes, ou copiées) et les éventuels problèmes.
+
+Le nom du compte dans le classeur est déduit du titre de la page :
+
+| Titre de la page | Compte dans le classeur (colonne A) |
+|---|---|
+| Compte individuel | CE Loic |
+| Compte joint entre époux | CE commun |
+| Evry | CE locatif evry |
+| Lagrange | CE locatif Lagrange |
+
+Sur un autre compte, **Envoyer vers Comptes** et **Copier pour Comptes** ne font rien et l'indiquent. La table est `SHEET_ACCOUNTS` dans `data_to_csv.js`.
+
+Dans le classeur, les opérations ajoutées ou collées sont triées par date à la prochaine ouverture (ou menu **Comptes › Trier Operations par date**).
 
 Seules les opérations **déjà affichées** sont exportées : pour exporter plus loin dans le passé, faire défiler la liste jusqu'à la période voulue avant de cliquer.
 
@@ -44,15 +64,44 @@ Le libellé est enrichi avec les informations du panneau de détail, séparées 
 
 Les **opérations carte en cours** (encart en haut de la page, pas encore comptabilisées) ne sont pas exportées.
 
+## Envoi vers le classeur Comptes
+
+Le bouton **Envoyer vers Comptes** transmet les opérations à un script Apps Script attaché au classeur (`apps_script/ImportOperations.gs`), qui les ajoute lui-même. L'extension n'a aucun accès à votre compte Google : elle ne connaît que l'adresse de ce script et un mot de passe.
+
+### Mise en place (une fois)
+
+1. Ouvrir le classeur « Comptes », menu **Extensions › Apps Script**.
+2. Vérifier qu'aucun fichier du projet ne contient déjà une fonction `doPost` (sinon, les deux doivent être fusionnées).
+3. Ajouter un fichier (**+ › Script**), le nommer `ImportOperations`, et y coller le contenu de `apps_script/ImportOperations.gs`. Enregistrer.
+4. Dans la liste des fonctions en haut de l'éditeur, choisir `generateImportSecret`, cliquer sur **Exécuter**, et accepter les autorisations demandées. Le mot de passe s'affiche dans le **journal d'exécution** : le copier.
+5. **Déployer › Nouveau déploiement**, type **Application Web** :
+   - Exécuter en tant que : **moi** ;
+   - Qui a accès : **Tout le monde**.
+
+   Cliquer sur **Déployer**, puis copier l'**URL de l'application Web** (elle se termine par `/exec`).
+6. Dans Chrome, clic droit sur l'icône de l'extension › **Options** (ou `chrome://extensions` › Détails › Options de l'extension). Coller l'URL et le mot de passe, puis **Enregistrer et tester**. Le message « Connexion réussie » confirme la configuration.
+
+« Tout le monde » est nécessaire pour que l'extension puisse joindre le script sans connexion Google. Sans le mot de passe, le script refuse toute demande, et il ne sait faire qu'une chose : ajouter des lignes dans `Operations!A:D`.
+
+### Ce que fait le script
+
+- Il n'écrit que dans les colonnes **A à D** (compte, date, montant, description) et met `FALSE` dans **J** (« Pas doublon »), sur les premières lignes vides après la dernière ligne remplie. Les colonnes calculées ne sont jamais touchées. S'il manque des lignes prêtes en bas de la table, il en ajoute.
+- Il ignore les opérations déjà présentes : même compte, même date, même montant, sans tenir compte du libellé (un libellé peut avoir été enrichi entre deux exports). Les opérations identiques sont comptées une à une : si l'export contient deux « AMAZON −10 € » le même jour et que le classeur n'en a qu'une, seule la seconde est ajoutée. Renvoyer deux fois le même export n'ajoute donc rien.
+- Il traite un envoi à la fois.
+
+Après une modification de `ImportOperations.gs` : **Déployer › Gérer les déploiements › Modifier › Version : nouvelle version**, pour garder la même URL.
+
 ## Fonctionnement
 
 | Fichier | Rôle |
 |---|---|
 | `manifest.json` | Déclare l'extension, ses permissions, et injecte les scripts sur `https://www.caisse-epargne.fr/espace-client/*` |
 | `capture_api.js` | Exécuté dans le contexte de la page dès son chargement : lit au passage les réponses de l'API `pfm/user/v1.1/transactions` que la page reçoit, et garde en mémoire les seuls champs utiles à l'export (aucun IBAN, BIC ni adresse) |
-| `main.js` | Service worker : au clic sur l'icône, injecte les scripts dans l'onglet et lance l'export |
-| `add_button.js` | Insère le bouton **Exporter CSV** dans le titre du compte. Le site est une application Angular qui change de page sans recharger : le script surveille la page et réinsère le bouton quand il le faut |
-| `data_to_csv.js` | Lit les opérations, récupère les détails, génère et télécharge le CSV |
+| `main.js` | Service worker : au clic sur l'icône, injecte les scripts dans l'onglet et lance l'export. Transmet aussi les envois **Envoyer vers Comptes** au script du classeur, en y ajoutant le mot de passe (qui n'est jamais transmis à la page de la banque) |
+| `add_button.js` | Insère les boutons **Exporter CSV**, **Envoyer vers Comptes** et **Copier pour Comptes** dans le titre du compte. Le site est une application Angular qui change de page sans recharger : le script surveille la page et réinsère les boutons quand il le faut |
+| `data_to_csv.js` | Lit les opérations, récupère les détails, puis génère le CSV, l'envoie au classeur ou le copie |
+| `options.html`, `options.js` | Page de réglages : adresse du script Apps Script et mot de passe (`chrome.storage.local`) |
+| `apps_script/ImportOperations.gs` | Script à coller dans le projet Apps Script du classeur « Comptes » : reçoit les opérations et les ajoute à `Operations` |
 | `jquery-2.min.js` | jQuery, utilisé pour lire la page |
 
 Déroulement d'un export (`startCSVDownload` dans `data_to_csv.js`) :
@@ -135,6 +184,8 @@ Les éléments de la page dont dépend l'extension, à vérifier en premier (F12
 ## Changelog
 
 ### 2026-11-29
+- Bouton **Envoyer vers Comptes** : ajoute les opérations au classeur Google Sheets « Comptes » par un script Apps Script, en ignorant celles déjà présentes. Page de réglages pour l'adresse du script et le mot de passe.
+- Bouton **Copier pour Comptes** : copie les opérations, prêtes à coller dans l'onglet `Operations`.
 - Export quasi instantané : les détails sont lus dans les réponses de l'API de la banque au chargement de la page (`capture_api.js`), sans ouvrir le panneau de chaque opération. L'année des opérations vient de l'API. Le clic simulé reste utilisé pour les lignes non trouvées. Ajout de la commande `ceCompareDetails()` pour vérifier la correspondance.
 - Virements reçus et autres crédits enrichis à nouveau : la liste affiche leur montant sans « + », ce qui empêchait de reconnaître leur panneau de détail.
 - Barre de progression colorée dans le bouton **Exporter CSV**, dont la largeur ne change plus pendant l'export (le décompte n'est plus tronqué).
