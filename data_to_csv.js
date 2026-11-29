@@ -290,14 +290,113 @@ var DETAIL_TIMEOUT_MS = 4000;
 var DETAIL_SETTLE_MS = 250;
 var EXPORT_BUTTON_ID = "ce-export-csv-button";
 var EXPORT_BUTTON_LABEL = "Exporter CSV";
+var EXPORT_WARNING_ID = "ce-export-csv-warning";
+// After this many consecutive detail failures, the page markup is assumed to
+// have changed and the export goes on without extended labels.
+var MAX_CONSECUTIVE_DETAIL_FAILURES = 3;
+
+// The bank only shows day and month: a transaction cannot be in the future,
+// so a date later than tomorrow belongs to the previous year (e.g. a
+// December transaction exported in January).
+function inferTransactionYear(month, day, today) {
+    today = today || new Date();
+    var year = today.getFullYear();
+    var tomorrow = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 1);
+    if (new Date(year, month - 1, day) > tomorrow) {
+        year -= 1;
+    }
+    return year;
+}
+
+function clearExportWarning() {
+    var existing = document.getElementById(EXPORT_WARNING_ID);
+    if (existing) existing.remove();
+}
+
+// Shows a dismissible warning box just below the export button.
+function showExportWarning(message) {
+    clearExportWarning();
+    console.warn(message);
+
+    var box = document.createElement("div");
+    box.id = EXPORT_WARNING_ID;
+    box.setAttribute("role", "alert");
+    box.style.cssText = [
+        "display: flex",
+        "align-items: flex-start",
+        "gap: 8px",
+        "max-width: 640px",
+        "margin: 8px 0",
+        "padding: 8px 12px",
+        "border-left: 4px solid #d97706",
+        "border-radius: 6px",
+        "background: #fff7e6",
+        "color: #5c3b00",
+        "font-size: 13px",
+        "line-height: 1.4",
+    ].join(";");
+
+    var text = document.createElement("span");
+    text.textContent = "⚠ " + message;
+    text.style.flex = "1";
+
+    var close = document.createElement("button");
+    close.type = "button";
+    close.textContent = "×";
+    close.title = "Fermer";
+    close.style.cssText =
+        "border: none; background: transparent; color: inherit; font-size: 16px; line-height: 1; cursor: pointer; padding: 0 4px";
+    close.addEventListener("click", clearExportWarning);
+
+    box.appendChild(text);
+    box.appendChild(close);
+
+    var title = document.querySelector('h1[data-e2e="hero-header-title"]');
+    if (title) {
+        title.insertAdjacentElement("afterend", box);
+    } else {
+        box.style.position = "fixed";
+        box.style.top = "16px";
+        box.style.right = "16px";
+        box.style.zIndex = "2147483647";
+        document.body.appendChild(box);
+    }
+}
 
 function normalizeText(text) {
     return (text || "").replace(/\s+/g, " ").trim();
 }
 
-function setExportButtonText(text) {
+
+// Updates the in-page button: label "Export… done/total" and a colored bar
+// whose width is the progress.
+function setExportProgress(done, total) {
     var button = document.getElementById(EXPORT_BUTTON_ID);
-    if (button) button.textContent = text;
+    if (!button) return;
+    var text = "Export… " + done + "/" + total;
+    var label = button.querySelector('[data-role="label"]');
+    var bar = button.querySelector('[data-role="progress-bar"]');
+    if (label) label.textContent = text;
+    else button.textContent = text;
+    if (bar) {
+        bar.style.width = (total > 0 ? Math.round((done * 100) / total) : 0) + "%";
+    }
+    button.setAttribute("aria-busy", "true");
+    button.style.cursor = "progress";
+}
+
+function resetExportButton() {
+    var button = document.getElementById(EXPORT_BUTTON_ID);
+    if (!button) return;
+    var label = button.querySelector('[data-role="label"]');
+    var bar = button.querySelector('[data-role="progress-bar"]');
+    if (label) label.textContent = EXPORT_BUTTON_LABEL;
+    else button.textContent = EXPORT_BUTTON_LABEL;
+    if (bar) {
+        bar.style.width = "0";
+    }
+    button.removeAttribute("aria-busy");
+    button.style.cursor = "pointer";
 }
 
 function normalizeAmount(text) {
@@ -358,13 +457,19 @@ function readDetailFields() {
     return fields;
 }
 
-// Opens the detail panel of exactly this transaction and returns the extra
-// information to append to its label:
+// Opens the detail panel of exactly this transaction and returns
+// { ok, detail }. detail is the extra information to append to its label:
 // - card payment: original label ("Libellé d'origine")
 // - transfer: reason ("Motif") and transfer reference ("Référence du virement")
+// ok is false when the panel could not be opened or read, which usually
+// means the bank changed its page.
 async function getTransactionDetail(item) {
+    var failure = { ok: false, detail: "" };
     var button = item.querySelector("button.label-wrapper");
-    if (!button) return "";
+    if (!button) {
+        console.warn("Detail button not found");
+        return failure;
+    }
 
     var signature = getTransactionSignature(item);
     var isThisItemOpen = function () {
@@ -379,29 +484,40 @@ async function getTransactionDetail(item) {
             closeDetailPanel();
             if (!(await waitUntil(function () { return !isDetailPanelOpen(); }))) {
                 console.warn("Detail panel did not close for", signature);
-                return "";
+                return failure;
             }
         }
         button.click();
         if (!(await waitUntil(isThisItemOpen))) {
             console.warn("Detail panel timeout for", signature);
-            return "";
+            return failure;
         }
     }
     await wait(DETAIL_SETTLE_MS);
 
+    if (!document.querySelector("compte-transaction-layer-level-1 dt")) {
+        // The panel opened but has no "name / value" fields at all (there is
+        // always at least "Ajouter un tag / commentaire"): its structure is
+        // not the expected one any more.
+        console.warn("Detail panel has no readable fields for", signature);
+        return failure;
+    }
     var fields = readDetailFields();
-    return [
-        fields["Libellé d'origine"] || fields["Motif"],
-        fields["Référence du virement"],
-    ]
-        .filter(Boolean)
-        .join(" - ");
+    return {
+        ok: true,
+        detail: [fields["Libellé d'origine"] || fields["Motif"], fields["Référence du virement"]]
+            .filter(Boolean)
+            .join(" - "),
+    };
 }
 
 function closeDetailPanel() {
-    var back = document.querySelector('[data-e2e="transaction-layer-level-1-header-back-button"]');
-    if (back) back.click();
+    try {
+        var back = document.querySelector('[data-e2e="transaction-layer-level-1-header-back-button"]');
+        if (back) back.click();
+    } catch (err) {
+        console.warn("Could not close detail panel", err);
+    }
 }
 
 async function startCSVDownload(e) {
@@ -414,7 +530,7 @@ async function startCSVDownload(e) {
         await runCSVDownload();
     } finally {
         window.__ceExportRunning = false;
-        setExportButtonText(EXPORT_BUTTON_LABEL);
+        resetExportButton();
     }
 }
 
@@ -424,6 +540,17 @@ async function runCSVDownload() {
     // var items = $("compte-transaction-item");
     var items = $("compte-historic-advanced-transactions-list-by-contract compte-ui-transaction-item");
     console.log("items", items);
+    clearExportWarning();
+    if (items.length === 0) {
+        showExportWarning(
+            "Aucune opération trouvée dans l'historique : la page de la Caisse d'Épargne a peut-être changé. Aucun fichier n'a été téléchargé.",
+        );
+        return;
+    }
+    var detailsEnabled = true;
+    var consecutiveDetailFailures = 0;
+    var detailFailures = 0;
+    var detailSkipped = 0;
     var label, labelDetail, date, montant, date2, month, dateParts, fullDate;
     var data = [];
     const months = [
@@ -442,11 +569,33 @@ async function runCSVDownload() {
     ];
     for (var i = 0; i < items.length; i++) {
         // label = $(items[i]).find("compte-highlight").first().text().trim();
-        setExportButtonText("Export… " + (i + 1) + "/" + items.length);
+        setExportProgress(i + 1, items.length);
         label = $(items[i]).find("compte-ui-highlight").first().text().trim();
         date = $(items[i]).find(".date-location").text().split("-")[0].trim();
 
-        labelDetail = await getTransactionDetail(items[i]);
+        labelDetail = "";
+        if (detailsEnabled) {
+            var detailResult;
+            try {
+                detailResult = await getTransactionDetail(items[i]);
+            } catch (err) {
+                console.error("Detail retrieval failed", err);
+                detailResult = { ok: false, detail: "" };
+            }
+            if (detailResult.ok) {
+                consecutiveDetailFailures = 0;
+                labelDetail = detailResult.detail;
+            } else {
+                detailFailures++;
+                consecutiveDetailFailures++;
+                if (consecutiveDetailFailures >= MAX_CONSECUTIVE_DETAIL_FAILURES) {
+                    detailsEnabled = false;
+                    console.warn("Extended labels disabled after repeated failures");
+                }
+            }
+        } else {
+            detailSkipped++;
+        }
         if (labelDetail && labelDetail.toLowerCase() !== label.toLowerCase()) {
             label += " - " + labelDetail;
         }
@@ -454,7 +603,6 @@ async function runCSVDownload() {
         console.log("label", label, "date", date);
 
         function convertirDate(dateStr) {
-            const annee = 2026; // Année cible
 
             // 1. Mapping des abréviations de mois français vers leur index (01-12)
             const moisMap = {
@@ -489,7 +637,10 @@ async function runCSVDownload() {
                 return "Format de mois non reconnu";
             }
 
-            // 4. Assemblage au format ISO 8601
+            // 4. Déduction de l'année (la page n'affiche que le jour et le mois)
+            const annee = inferTransactionYear(parseInt(mois, 10), parseInt(jour, 10));
+
+            // 5. Assemblage au format ISO 8601
             return `${annee}-${mois}-${jour}`;
         }
         fullDate = convertirDate(date);
@@ -558,6 +709,20 @@ async function runCSVDownload() {
     }
 
     closeDetailPanel();
+
+    var withoutDetail = detailFailures + detailSkipped;
+    if (!detailsEnabled) {
+        showExportWarning(
+            "Export réduit : les libellés étendus n'ont pas pu être récupérés (" +
+                withoutDetail + "/" + items.length +
+                " opérations sans libellé étendu). La page de la Caisse d'Épargne a probablement changé ; le CSV contient les libellés simples.",
+        );
+    } else if (withoutDetail > 0) {
+        showExportWarning(
+            withoutDetail + "/" + items.length +
+                " opération(s) exportée(s) sans libellé étendu (détail illisible). Le reste de l'export est complet.",
+        );
+    }
 
     var headers = ["date", "montant", "libelle"];
 

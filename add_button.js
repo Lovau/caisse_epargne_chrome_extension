@@ -11,9 +11,17 @@
         const button = document.createElement("button");
         button.id = BUTTON_ID;
         button.type = "button";
-        button.textContent = "Exporter CSV";
         button.title = "Télécharger les opérations affichées au format CSV";
+        // Fixed minimum width so the progress text ("Export… 120/250") fits
+        // without the button resizing while the export runs.
         button.style.cssText = [
+            "position: relative",
+            "overflow: hidden",
+            "display: inline-flex",
+            "align-items: center",
+            "justify-content: center",
+            "box-sizing: border-box",
+            "min-width: 11.5em",
             "margin-left: 12px",
             "padding: 6px 14px",
             "border: 1px solid currentColor",
@@ -22,11 +30,35 @@
             "color: inherit",
             "font: inherit",
             "font-size: 14px",
+            "font-variant-numeric: tabular-nums",
+            "line-height: 1.4",
             "cursor: pointer",
             "vertical-align: middle",
             "white-space: nowrap",
             "flex-shrink: 0",
         ].join(";");
+
+        // Colored fill behind the label, its width follows the export progress.
+        const bar = document.createElement("span");
+        bar.dataset.role = "progress-bar";
+        bar.style.cssText = [
+            "position: absolute",
+            "left: 0",
+            "top: 0",
+            "bottom: 0",
+            "width: 0",
+            "background: rgba(200, 16, 46, 0.22)",
+            "transition: width 0.2s ease",
+            "pointer-events: none",
+        ].join(";");
+
+        const label = document.createElement("span");
+        label.dataset.role = "label";
+        label.textContent = "Exporter CSV";
+        label.style.position = "relative";
+
+        button.appendChild(bar);
+        button.appendChild(label);
         button.addEventListener("click", function (e) {
             e.preventDefault();
             e.stopPropagation();
